@@ -1,0 +1,11 @@
+=== 大模型诊断 ===
+模型: glm-4.7-flash
+接口: https://open.bigmodel.cn/api/paas/v4/chat/completions
+密钥长度: 49
+
+--- 测试1: 小请求 ---
+[小] HTTP 429: {"error":{"code":"1305","message":"该模型当前访问量过大，请您稍后再试"}}
+
+--- 测试2: 大请求(模拟主周报) ---
+context 长度: 30348 字符
+[大] HTTP 429: {"error":{"code":"1305","message":"该模型当前访问量过大，请您稍后再试"}}
