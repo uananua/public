@@ -34,6 +34,8 @@ jobs:
           import pathlib
           import re
           import textwrap
+          import time
+          import urllib.error
           import urllib.parse
           import urllib.request
           import xml.etree.ElementTree as ET
@@ -173,7 +175,12 @@ jobs:
                   return None
           
               base_url = os.getenv("LLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
-              model = os.getenv("LLM_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
+              primary = os.getenv("LLM_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
+              # 免费模型可能限流(429/1305)，主模型失败后依次尝试备用免费模型
+              candidates = [primary]
+              for backup in ("glm-4.5-flash", "glm-4-flash-250414"):
+                  if backup != primary:
+                      candidates.append(backup)
               system = (
                   "你是一名磷酸铁锂(LFP)电池检测工艺工程师的研究助理。"
                   "只使用用户提供的条目，不编造论文、结论或链接。"
@@ -197,24 +204,42 @@ jobs:
           检索条目如下：
           {context}
           """
-              payload = json.dumps(
-                  {
-                      "model": model,
-                      "messages": [
-                          {"role": "system", "content": system},
-                          {"role": "user", "content": user},
-                      ],
-                      "temperature": 0.3,
-                  }
-              ).encode("utf-8")
               headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
-              try:
-                  raw = http_post(f"{base_url}/chat/completions", payload, headers, timeout=180)
-                  data = json.loads(raw)
-                  return data["choices"][0]["message"]["content"].strip()
-              except Exception as exc:
-                  print(f"[warn] LLM call failed: {exc}")
-                  return None
+              last_error = ""
+              for model in candidates:
+                  for attempt in range(1, 4):  # 每个模型最多重试 3 次
+                      payload = json.dumps(
+                          {
+                              "model": model,
+                              "messages": [
+                                  {"role": "system", "content": system},
+                                  {"role": "user", "content": user},
+                              ],
+                              "temperature": 0.3,
+                          }
+                      ).encode("utf-8")
+                      try:
+                          raw = http_post(f"{base_url}/chat/completions", payload, headers, timeout=180)
+                          data = json.loads(raw)
+                          content = data["choices"][0]["message"]["content"].strip()
+                          print(f"[info] LLM OK with model={model} (attempt {attempt}).")
+                          return content
+                      except urllib.error.HTTPError as exc:
+                          body = exc.read().decode("utf-8", "ignore")
+                          last_error = f"HTTP {exc.code}: {body[:200]}"
+                          if exc.code == 429:
+                              wait = 5 * attempt
+                              print(f"[warn] {model} rate-limited (429). Waiting {wait}s before retry...")
+                              time.sleep(wait)
+                              continue
+                          print(f"[warn] {model} HTTP {exc.code}; trying next model.")
+                          break
+                      except Exception as exc:
+                          last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                          print(f"[warn] {model} failed: {last_error}")
+                          break
+              print(f"[warn] All LLM candidates failed. Last error: {last_error}")
+              return None
           
           
           def fallback_report(items, until):
@@ -223,7 +248,7 @@ jobs:
                   "",
                   "## 一、本周要点摘要",
                   "",
-                  "未配置大模型 API，以下为近 7 天检索到的原始条目，请人工筛选。",
+                  "大模型暂不可用（可能限流），以下为近 7 天检索到的原始条目，请人工筛选。",
                   "",
                   "## 二、按主题分类的研究条目",
                   "",
@@ -248,7 +273,7 @@ jobs:
                   [
                       "## 三、本周可尝试的工作应用清单",
                       "",
-                      "本周暂无建议（配置 LLM_API_KEY 后可自动生成落地建议）。",
+                      "本周暂无建议（大模型恢复后可自动生成落地建议）。",
                       "",
                   ]
               )
