@@ -196,6 +196,7 @@ jobs:
           ## 二、按主题分类的研究条目
           （按“检测与表征方法 / 化成与分容工艺 / 循环寿命与衰减机制 / 快充与低温性能 / 安全与热失控预警 / 产线在线检测与 AI 质量预测 / 标准更新 / 其他”分组。
           每条包含：标题、来源/机构、发布日期、核心结论、可落地到检测工艺的建议、原文链接。
+          标题必须给出中文译名，格式为“中文译名（English Title）”，例如“基于拆解参数的商用圆柱电池物理建模（Physics-Based Modeling of a Cylindrical Cell）”。
           如果某主题没有条目，写“无重要更新”。）
           
           ## 三、本周可尝试的工作应用清单
@@ -287,6 +288,82 @@ jobs:
               return text[:limit]
           
           
+          def format_for_wechat(report, link=""):
+              """把 Markdown 周报转成适合微信阅读的排版（纯文本 + emoji 层级）。"""
+              out = []
+              section_map = {
+                  "一、本周要点摘要": "📌 本周要点摘要",
+                  "二、按主题分类的研究条目": "📚 研究条目",
+                  "三、本周可尝试的工作应用清单": "✅ 本周可尝试的工作应用",
+              }
+              label_map = {
+                  "标题": "📄",
+                  "来源/机构": "🏢",
+                  "发布日期": "📅",
+                  "核心结论": "🔍",
+                  "可落地到检测工艺的建议": "💡",
+                  "原文链接": "🔗",
+              }
+              lines = report.splitlines()
+              # 跳过 Markdown 大标题（微信 title 字段已显示）
+              in_items = False
+              for raw in lines:
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  # 一级标题：跳过
+                  if line.startswith("# "):
+                      continue
+                  # 二级章节标题
+                  if line.startswith("## "):
+                      name = line[3:].strip()
+                      in_items = "按主题分类" in name or "研究条目" in name
+                      out.append("")
+                      out.append("━━━━━━━━━━━━━━")
+                      out.append(section_map.get(name, "▎" + name))
+                      out.append("")
+                      continue
+                  # 三级：主题分类
+                  if line.startswith("### "):
+                      out.append("")
+                      out.append("【" + line[4:].strip() + "】")
+                      continue
+                  # 列表项：* 标题 / * **标签**: 内容 / 数字序号
+                  if line.startswith("* ") or line.startswith("- "):
+                      body = line[2:].strip()
+                  elif re.match(r"^\d+[\.、]\s*", line):
+                      body = re.sub(r"^\d+[\.、]\s*", "", line)
+                      out.append("  " + body)
+                      continue
+                  else:
+                      body = line
+                  # 去掉加粗标记
+                  body = body.replace("**", "")
+                  # 形如 "标签: 内容" 或 "标签：内容"
+                  m = re.match(r"^(标题|来源/机构|发布日期|核心结论|可落地到检测工艺的建议|原文链接)\s*[:：]\s*(.*)$", body)
+                  if m:
+                      label = m.group(1)
+                      value = m.group(2).strip()
+                      icon = label_map.get(label, "•")
+                      if label == "标题":
+                          out.append("")
+                          out.append(f"{icon} {value}")
+                      else:
+                          out.append(f"   {icon} {label}：{value}")
+                      continue
+                  # 普通条目
+                  out.append("  • " + body if in_items else body)
+              # 末尾附完整链接
+              if link:
+                  out.append("")
+                  out.append("━━━━━━━━━━━━━━")
+                  out.append(f"📎 完整周报：{link}")
+              # 压缩连续空行
+              text = "\n".join(out)
+              text = re.sub(r"\n{3,}", "\n\n", text)
+              return text.strip()
+          
+          
           def send_to_wechat(title, desp):
               sendkey = os.getenv("SENDKEY", "").strip()
               if not sendkey:
@@ -324,9 +401,7 @@ jobs:
               if repo_url:
                   link = f"{repo_url}/blob/main/{urllib.parse.quote(f'research-weekly/{filename}')}"
           
-              desp = report
-              if link:
-                  desp += f"\n\n---\n\n完整周报（GitHub 链接）：{link}"
+              desp = format_for_wechat(report, link)
               send_to_wechat(f"LFP检测工艺研究周报 {until}", desp)
           
           
