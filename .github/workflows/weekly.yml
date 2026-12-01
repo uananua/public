@@ -267,7 +267,7 @@ jobs:
               if not sendkey:
                   print("[info] SENDKEY not set; skipped WeChat push.")
                   return
-              payload = urllib.parse.urlencode({"title": title, "desp": desp[:4000]}).encode("utf-8")
+              payload = urllib.parse.urlencode({"title": title, "desp": desp[:30000]}).encode("utf-8")
               headers = {"Content-Type": "application/x-www-form-urlencoded"}
               try:
                   raw = http_post(f"https://sctapi.ftqq.com/{sendkey}.send", payload, headers)
@@ -299,9 +299,9 @@ jobs:
               if repo_url:
                   link = f"{repo_url}/blob/main/{urllib.parse.quote(f'research-weekly/{filename}')}"
           
-              desp = extract_summary(report)
+              desp = report
               if link:
-                  desp += f"\n\n完整周报：{link}"
+                  desp += f"\n\n---\n\n完整周报（GitHub 链接）：{link}"
               send_to_wechat(f"LFP检测工艺研究周报 {until}", desp)
           
           
