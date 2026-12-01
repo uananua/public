@@ -1,1 +1,65 @@
+name: 诊断大模型配置（不推送微信）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diagnose-llm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检查密钥是否配置
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          echo "=== 密钥检查 ==="
+          if [ -n "$LLM_API_KEY" ]; then
+            echo "LLM_API_KEY: 已配置，长度 ${#LLM_API_KEY}"
+          else
+            echo "LLM_API_KEY: 未配置或为空"
+          fi
+          echo "LLM_BASE_URL: ${LLM_BASE_URL:-未配置}"
+          echo "LLM_MODEL: ${LLM_MODEL:-未配置}"
+
+      - name: 实际调用大模型测试
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error
+          key = os.environ.get("LLM_API_KEY", "").strip()
+          base = (os.environ.get("LLM_BASE_URL") or "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
+          model = os.environ.get("LLM_MODEL") or "glm-4.7-flash"
+          print("=== 调用测试 ===")
+          print("模型:", model)
+          print("接口:", base + "/chat/completions")
+          if not key:
+            print("结果: 失败 - LLM_API_KEY 为空，请检查 Secrets")
+            raise SystemExit(1)
+          payload = json.dumps({
+            "model": model,
+            "messages": [{"role": "user", "content": "请只回复：配置成功"}],
+            "max_tokens": 20
+          }).encode("utf-8")
+          req = urllib.request.Request(
+            base + "/chat/completions",
+            data=payload,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key}
+          )
+          try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+              data = json.loads(r.read().decode("utf-8"))
+            reply = data["choices"][0]["message"]["content"]
+            print("结果: 成功 - 模型回复:", reply)
+          except urllib.error.HTTPError as e:
+            print("结果: 失败 - HTTP", e.code)
+            print(e.read().decode("utf-8", "ignore")[:600])
+            raise SystemExit(1)
+          except Exception as e:
+            print("结果: 失败 -", repr(e))
+            raise SystemExit(1)
+          PY
 
