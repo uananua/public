@@ -3,26 +3,17 @@ name: 诊断大模型配置（不推送微信）
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   diagnose-llm:
     runs-on: ubuntu-latest
     steps:
-      - name: 检查密钥是否配置
-        env:
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
-          LLM_MODEL: ${{ secrets.LLM_MODEL }}
-        run: |
-          echo "=== 密钥检查 ==="
-          if [ -n "$LLM_API_KEY" ]; then
-            echo "LLM_API_KEY: 已配置，长度 ${#LLM_API_KEY}"
-          else
-            echo "LLM_API_KEY: 未配置或为空"
-          fi
-          echo "LLM_BASE_URL: ${LLM_BASE_URL:-未配置}"
-          echo "LLM_MODEL: ${LLM_MODEL:-未配置}"
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: 实际调用大模型测试
+      - name: 小请求 + 大请求 双重测试大模型
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
@@ -30,36 +21,74 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, json, urllib.request, urllib.error
+
           key = os.environ.get("LLM_API_KEY", "").strip()
           base = (os.environ.get("LLM_BASE_URL") or "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
           model = os.environ.get("LLM_MODEL") or "glm-4.7-flash"
-          print("=== 调用测试 ===")
-          print("模型:", model)
-          print("接口:", base + "/chat/completions")
-          if not key:
-            print("结果: 失败 - LLM_API_KEY 为空，请检查 Secrets")
-            raise SystemExit(1)
-          payload = json.dumps({
-            "model": model,
-            "messages": [{"role": "user", "content": "请只回复：配置成功"}],
-            "max_tokens": 20
-          }).encode("utf-8")
-          req = urllib.request.Request(
-            base + "/chat/completions",
-            data=payload,
-            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key}
+          url = base + "/chat/completions"
+          result = []
+          result.append("=== 大模型诊断 ===")
+          result.append(f"模型: {model}")
+          result.append(f"接口: {url}")
+          result.append(f"密钥长度: {len(key)}")
+
+          def call(messages, max_tokens=None, label=""):
+            payload = {"model": model, "messages": messages, "temperature": 0.3}
+            if max_tokens is not None:
+              payload["max_tokens"] = max_tokens
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(url, data=data, headers={
+              "Content-Type": "application/json",
+              "Authorization": "Bearer " + key,
+            })
+            try:
+              with urllib.request.urlopen(req, timeout=180) as r:
+                resp = json.loads(r.read().decode("utf-8"))
+              reply = resp["choices"][0]["message"]["content"]
+              result.append(f"[{label}] 成功, 回复长度 {len(reply)}: {reply[:80]}")
+            except urllib.error.HTTPError as e:
+              body = e.read().decode("utf-8", "ignore")
+              result.append(f"[{label}] HTTP {e.code}: {body[:500]}")
+            except Exception as e:
+              result.append(f"[{label}] 失败: {type(e).__name__}: {str(e)[:300]}")
+
+          result.append("")
+          result.append("--- 测试1: 小请求 ---")
+          call([{"role": "user", "content": "请只回复：配置成功"}], max_tokens=20, label="小")
+
+          result.append("")
+          result.append("--- 测试2: 大请求(模拟主周报) ---")
+          fake = "\n\n".join(
+            f"#### 论文{i}\n- 来源: Journal of Power Sources\n- 日期: 2026-12-01\n"
+            f"- 摘要: " + ("Lithium iron phosphate battery detection EIS impedance cycling degradation fast charging low temperature thermal runaway " * 12)
+            for i in range(20)
           )
-          try:
-            with urllib.request.urlopen(req, timeout=90) as r:
-              data = json.loads(r.read().decode("utf-8"))
-            reply = data["choices"][0]["message"]["content"]
-            print("结果: 成功 - 模型回复:", reply)
-          except urllib.error.HTTPError as e:
-            print("结果: 失败 - HTTP", e.code)
-            print(e.read().decode("utf-8", "ignore")[:600])
-            raise SystemExit(1)
-          except Exception as e:
-            print("结果: 失败 -", repr(e))
-            raise SystemExit(1)
+          result.append(f"context 长度: {len(fake)} 字符")
+          system = "你是一名磷酸铁锂(LFP)电池检测工艺工程师的研究助理。只使用用户提供的条目，输出简体中文 Markdown。"
+          user = f"今天是 2026-12-01。请把下面检索结果整理成周报：\n\n{fake}"
+          call([{"role": "system", "content": system}, {"role": "user", "content": user}], label="大")
+
+          text = "\n".join(result)
+          print(text)
+
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+            with open(summary, "a", encoding="utf-8") as f:
+              f.write("```\n" + text + "\n```\n")
+
+          os.makedirs("diagnostics", exist_ok=True)
+          with open("diagnostics/llm-result.txt", "w", encoding="utf-8") as f:
+            f.write(text)
           PY
 
+      - name: 提交诊断结果
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add diagnostics/
+          if git diff --cached --quiet; then
+            echo "No changes."
+          else
+            git commit -m "chore: llm diagnostic result"
+            git push
+          fi
