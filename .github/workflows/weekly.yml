@@ -329,7 +329,8 @@ jobs:
                       body = mnum.group(2)
                       if in_numbered:
                           num += 1
-                          out.append(f"{num:02d}  {body}")
+                          # 微信把单换行渲染为软换行（合并成一段），必须用空行强制每条独立成段
+                          out.extend([f"{num:02d}  {body}", ""])
                           continue
                       else:
                           out.append(body)
