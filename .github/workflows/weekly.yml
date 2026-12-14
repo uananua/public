@@ -171,49 +171,23 @@ jobs:
               return "\n\n".join(lines) or "近 7 天未检索到条目。"
 
 
-          def call_llm(context, until):
+          def llm_completion(system, user):
+              """通用大模型调用：免费模型限流时自动重试并降级到备用模型。"""
               api_key = os.getenv("LLM_API_KEY", "").strip()
               if not api_key:
-                  print("[info] LLM_API_KEY not set; using fallback report.")
+                  print("[info] LLM_API_KEY not set; llm_completion returns None.")
                   return None
 
               base_url = os.getenv("LLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
               primary = os.getenv("LLM_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
-              # 免费模型可能限流(429/1305)，主模型失败后依次尝试备用免费模型
               candidates = [primary]
               for backup in ("glm-4.5-flash", "glm-4-flash-250414"):
                   if backup != primary:
                       candidates.append(backup)
-              system = (
-                  "你是一名磷酸铁锂(LFP)电池检测工艺工程师的研究助理。"
-                  "只使用用户提供的条目，不编造论文、结论或链接。"
-                  "输出简体中文 Markdown，重点写对检测工艺可落地的建议。"
-              )
-              user = f"""今天是 {until}。请把下面近 7 天的检索结果整理成周报，严格使用以下结构：
-
-          # 磷酸铁锂检测工艺研究周报（{until}）
-
-          ## 一、本周要点摘要
-          （3-5 条短句；没有重要进展就写“本周无重要更新”。）
-
-          ## 二、按主题分类的研究条目
-          （按“检测与表征方法 / 化成与分容工艺 / 循环寿命与衰减机制 / 快充与低温性能 / 安全与热失控预警 / 产线在线检测与 AI 质量预测 / 标准更新 / 其他”分组。
-          每条包含：标题、来源/机构、发布日期、核心结论、可落地到检测工艺的建议、原文链接。
-          标题必须给出中文译名，格式为“中文译名（English Title）”，例如“基于拆解参数的商用圆柱电池物理建模（Physics-Based Modeling of a Cylindrical Cell）”。
-          分类去重规则（强制）：每篇论文只能归入一个主题，严禁在不同主题下重复出现；若一篇论文同时涉及多个方向，按其对检测工艺最主要的相关性归入唯一主题，不得复述。
-          电池回收、材料再生、资源提取相关论文统一归入“其他”，不得放入“化成与分容工艺”等主题。
-          如果某主题没有条目，写“无重要更新”。）
-
-          ## 三、本周可尝试的工作应用清单
-          （给出 2-5 条具体、可在产线或实验室验证的动作；如果没有可落地内容，写“本周暂无建议”。）
-
-          检索条目如下：
-          {context}
-          """
               headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
               last_error = ""
               for model in candidates:
-                  for attempt in range(1, 4):  # 每个模型最多重试 3 次
+                  for attempt in range(1, 4):
                       payload = json.dumps(
                           {
                               "model": model,
@@ -246,6 +220,36 @@ jobs:
                           break
               print(f"[warn] All LLM candidates failed. Last error: {last_error}")
               return None
+
+
+          def call_llm(context, until):
+              system = (
+                  "你是一名磷酸铁锂(LFP)电池检测工艺工程师的研究助理。"
+                  "只使用用户提供的条目，不编造论文、结论或链接。"
+                  "输出简体中文 Markdown，重点写对检测工艺可落地的建议。"
+              )
+              user = f"""今天是 {until}。请把下面近 7 天的检索结果整理成周报，严格使用以下结构：
+
+          # 磷酸铁锂检测工艺研究周报（{until}）
+
+          ## 一、本周要点摘要
+          （3-5 条短句；没有重要进展就写“本周无重要更新”。）
+
+          ## 二、按主题分类的研究条目
+          （按“检测与表征方法 / 化成与分容工艺 / 循环寿命与衰减机制 / 快充与低温性能 / 安全与热失控预警 / 产线在线检测与 AI 质量预测 / 标准更新 / 其他”分组。
+          每条包含：标题、来源/机构、发布日期、核心结论、可落地到检测工艺的建议、原文链接。
+          标题必须给出中文译名，格式为“中文译名（English Title）”，例如“基于拆解参数的商用圆柱电池物理建模（Physics-Based Modeling of a Cylindrical Cell）”。
+          分类去重规则（强制）：每篇论文只能归入一个主题，严禁在不同主题下重复出现；若一篇论文同时涉及多个方向，按其对检测工艺最主要的相关性归入唯一主题，不得复述。
+          电池回收、材料再生、资源提取相关论文统一归入“其他”，不得放入“化成与分容工艺”等主题。
+          如果某主题没有条目，写“无重要更新”。）
+
+          ## 三、本周可尝试的工作应用清单
+          （给出 2-5 条具体、可在产线或实验室验证的动作；如果没有可落地内容，写“本周暂无建议”。）
+
+          检索条目如下：
+          {context}
+          """
+              return llm_completion(system, user)
 
 
           def fallback_report(items, until):
@@ -309,13 +313,14 @@ jobs:
                   line = raw.strip()
                   if not line:
                       continue
+                  was_list = False
                   # 一级标题：微信 title 字段已显示，跳过
                   if line.startswith("# ") and not line.startswith("## "):
                       continue
                   # 二级章节标题 -> 加粗块 + 独立分隔线块
                   if line.startswith("## "):
                       name = line[3:].strip()
-                      in_numbered = ("要点摘要" in name) or ("应用清单" in name)
+                      in_numbered = ("要点摘要" in name) or ("应用清单" in name) or ("行动建议" in name)
                       num = 0
                       blocks.append(f"**{name}**")
                       blocks.append("---")
@@ -325,9 +330,16 @@ jobs:
                       in_numbered = False
                       blocks.append(f"**{line[4:].strip()}**")
                       continue
+                  # 四级及以上标题（fallback 周报的论文标题 "#### xxx"）-> 加粗标题块
+                  if re.match(r"^#{4,6}\s+", line):
+                      in_numbered = False
+                      title = re.sub(r"^#{4,6}\s+", "", line).strip()
+                      blocks.append(f"**{title}**")
+                      continue
                   # 列表项 / 编号项
                   if line.startswith("* ") or line.startswith("- "):
                       body = line[2:].strip()
+                      was_list = True
                   elif re.match(r"^\d+[\.、]\s*", line):
                       mnum = re.match(r"^(\d+)[\.、]\s*(.*)$", line)
                       body = mnum.group(2)
@@ -359,7 +371,11 @@ jobs:
                       blocks.append(body)
                       continue
                   # 其余正文：每行也作为独立块，避免与相邻内容被合并
-                  blocks.append(body)
+                  # 原本是普通列表项（未被标签分支消化）的，保留圆点前缀
+                  if was_list and body:
+                      blocks.append(f"• {body}")
+                  else:
+                      blocks.append(body)
               # 末尾下载链接：每个链接独立成段
               if docx_link:
                   blocks.append(f"📄 下载 Word 版：{docx_link}")
@@ -481,6 +497,15 @@ jobs:
               pPr.append(pbdr)
 
 
+          def set_cell_bg_on_paragraph(paragraph, hex_color):
+              """Add paragraph-level shading via w:shd on pPr."""
+              pPr = paragraph._p.get_or_add_pPr()
+              shd = OxmlElement("w:shd")
+              shd.set(qn("w:val"), "clear")
+              shd.set(qn("w:fill"), hex_color)
+              pPr.append(shd)
+
+
           def style_run(run, size=10.5, bold=False, color=INK, italic=False):
               run.font.name = FONT
               run.font.size = Pt(size)
@@ -512,6 +537,11 @@ jobs:
               if m:
                   return m.group(1).strip(), m.group(2).strip()
               return title.strip(), ""
+
+
+          def new_paper(title):
+              return {"title": title, "source": "", "date": "",
+                      "finding": "", "advice": "", "url": "", "abstract": ""}
 
 
           def parse_report(report):
@@ -559,36 +589,171 @@ jobs:
                           if cur_topic:
                               cur_topic["none"] = True
                           continue
+                      # fallback-style paper title: "#### English Title"
+                      m4 = re.match(r"^#{4,6}\s+(.+?)\s*$", line)
+                      if m4 and cur_topic:
+                          cur_paper = new_paper(m4.group(1))
+                          cur_topic["papers"].append(cur_paper)
+                          continue
                       # numbered paper title
                       m = re.match(r"^\d+[\.、]\s*\*\*(.+?)\*\*\s*$", line)
                       if m and cur_topic:
-                          cur_paper = {"title": m.group(1), "source": "", "date": "",
-                                       "finding": "", "advice": "", "url": ""}
+                          cur_paper = new_paper(m.group(1))
                           cur_topic["papers"].append(cur_paper)
                           continue
-                      # field line: - 标签：值  or 标签：值
+                      # field line: - 标签：值  or  **标签：** 值  or  标签：值
                       body = re.sub(r"^[-*]\s*", "", line)
-                      m = re.match(r"^(来源|来源/机构|日期|发布日期|核心结论|可落地到检测工艺的建议|原文链接|链接)\s*[:：]\s*(.*)$", body)
-                      if m and cur_paper:
+                      m = re.match(
+                          r"^\*{0,2}(来源|来源/机构|日期|发布日期|标题|核心结论|摘要|"
+                          r"可落地到检测工艺的建议|可落地建议|原文链接|链接)\*{0,2}\s*[:：]\s*(.*)$",
+                          body)
+                      if m and cur_topic is not None:
                           key, val = m.group(1), m.group(2).strip()
                           val = val.replace("**", "")
-                          if key in ("来源", "来源/机构"):
+                          if key == "标题":
+                              if val:
+                                  cur_paper = new_paper(val)
+                                  cur_topic["papers"].append(cur_paper)
+                          elif cur_paper is None:
+                              continue
+                          elif key in ("来源", "来源/机构"):
                               cur_paper["source"] = val
                           elif key in ("日期", "发布日期"):
                               cur_paper["date"] = val
                           elif key == "核心结论":
                               cur_paper["finding"] = val
-                          elif key == "可落地到检测工艺的建议":
+                          elif key == "摘要":
+                              cur_paper["abstract"] = val
+                          elif key in ("可落地到检测工艺的建议", "可落地建议"):
                               cur_paper["advice"] = val
                           elif key in ("原文链接", "链接"):
                               cur_paper["url"] = val
               return data
 
 
-          def build_docx(report, out_path):
-              data = parse_report(report)
-              date = data["date"]
+          def render_paper(doc, paper, paper_no, first=False):
+              """Render one paper entry: bold numbered title, meta line, finding / advice /
+              abstract blocks, and the source URL. Extra space before separates articles."""
+              zh, en = split_title(paper["title"])
+              p = doc.add_paragraph()
+              p.paragraph_format.space_before = Pt(2 if first else 10)
+              p.paragraph_format.space_after = Pt(3)
+              p.paragraph_format.line_spacing = 1.5
+              p.paragraph_format.keep_with_next = True
+              style_run(p.add_run(f"{paper_no:02d}  "), size=10.5, bold=True, color=ACCENT)
+              style_run(p.add_run(zh), size=10.5, bold=True, color=INK)
+              if en:
+                  style_run(p.add_run(f"  ({en})"), size=9, color=INK3)
+              meta = "　｜　".join(x for x in (f"来源 {paper['source']}" if paper["source"] else "",
+                                              f"日期 {paper['date']}" if paper["date"] else "") if x)
+              if meta:
+                  add_para(doc, meta, size=9, color=INK3, after=5)
+              if paper["finding"]:
+                  p = doc.add_paragraph()
+                  p.paragraph_format.space_after = Pt(5)
+                  p.paragraph_format.line_spacing = 1.5
+                  style_run(p.add_run("核心结论　"), size=10.5, bold=True, color=ACCENT)
+                  style_run(p.add_run(paper["finding"]), size=10.5, color=INK)
+              if paper["advice"]:
+                  p = doc.add_paragraph()
+                  p.paragraph_format.space_before = Pt(2)
+                  p.paragraph_format.space_after = Pt(5)
+                  p.paragraph_format.line_spacing = 1.5
+                  style_run(p.add_run("可落地建议　"), size=10.5, bold=True, color=ACCENT)
+                  style_run(p.add_run(paper["advice"]), size=10.5, color=INK)
+                  set_left_border(p)
+                  set_cell_bg_on_paragraph(p, ACCENT_BG)
+              if paper["abstract"]:
+                  text = paper["abstract"]
+                  if len(text) > 260:
+                      text = text[:260] + "……"
+                  p = doc.add_paragraph()
+                  p.paragraph_format.space_after = Pt(5)
+                  p.paragraph_format.line_spacing = 1.5
+                  style_run(p.add_run("摘要　"), size=9.5, bold=True, color=INK2)
+                  style_run(p.add_run(text), size=9.5, color=INK2)
+              if paper["url"]:
+                  add_para(doc, f"原文：{paper['url']}", size=8.5, color=INK3, after=6)
 
+
+          def render_weekly_body(doc, data, with_table=True, heading_size=15.0, topic_size=12.5):
+              """Render the three weekly sections (keypoints / topics with papers / actions).
+
+              heading_size / topic_size let the monthly report nest these blocks with a
+              smaller visual hierarchy while the standalone weekly keeps the original one.
+              """
+              # ---- section 1: keypoints ----
+              h = add_para(doc, "一、本周要点摘要", size=heading_size, bold=True, color=ACCENT,
+                           before=6, after=12, keep=True)
+              set_bottom_border(h, color="1B3A5C", size="12")
+              if not data["keypoints"]:
+                  add_para(doc, "本周无重要更新。", size=10.5, color=INK2, after=6)
+              for i, kp in enumerate(data["keypoints"], 1):
+                  p = doc.add_paragraph()
+                  p.paragraph_format.space_after = Pt(6)
+                  p.paragraph_format.line_spacing = 1.5
+                  style_run(p.add_run(f"{i:02d}  "), size=9, bold=True, color=ACCENT)
+                  style_run(p.add_run(kp), size=10.5, color=INK)
+
+              # ---- section 2: topics ----
+              h = add_para(doc, "二、按主题分类的研究条目", size=heading_size, bold=True, color=ACCENT,
+                           before=14, after=8, keep=True)
+              set_bottom_border(h, color="1B3A5C", size="12")
+              add_para(doc, "本期按检测工艺相关性归入以下主题；每条给出核心结论与可落地建议。",
+                       size=10.5, color=INK2, after=10)
+
+              # overview table (standalone weekly only)
+              if with_table:
+                  rows = [t for t in data["topics"] if t["papers"]]
+                  if rows:
+                      table = doc.add_table(rows=1, cols=3)
+                      table.style = "Table Grid"
+                      table.alignment = WD_TABLE_ALIGNMENT.CENTER
+                      hdr = table.rows[0].cells
+                      for c, txt in zip(hdr, ("主题", "篇数", "关注要点")):
+                          c.text = ""
+                          pp = c.paragraphs[0]
+                          style_run(pp.add_run(txt), size=9, bold=True, color=ACCENT)
+                      for t in rows:
+                          cells = table.add_row().cells
+                          focus = "、".join(split_title(p["title"])[0] for p in t["papers"])
+                          if len(focus) > 46:
+                              focus = focus[:46] + "…"
+                          for c, txt in zip(cells, (t["name"], str(len(t["papers"])), focus)):
+                              c.text = ""
+                              pp = c.paragraphs[0]
+                              pp.paragraph_format.line_spacing = 1.3
+                              style_run(pp.add_run(txt), size=9, color=INK2)
+                      add_para(doc, "", after=8)
+
+              paper_no = 0
+              for t in data["topics"]:
+                  add_para(doc, t["name"], size=topic_size, bold=True, color=INK,
+                           before=12, after=6, keep=True)
+                  if t["none"] and not t["papers"]:
+                      add_para(doc, "本周无重要更新。", size=10.5, color=INK2, after=6)
+                      continue
+                  for j, paper in enumerate(t["papers"]):
+                      paper_no += 1
+                      render_paper(doc, paper, paper_no, first=(j == 0))
+
+              # ---- section 3: actions ----
+              h = add_para(doc, "三、本周可尝试的工作应用清单", size=heading_size, bold=True, color=ACCENT,
+                           before=14, after=12, keep=True)
+              set_bottom_border(h, color="1B3A5C", size="12")
+              if not data["actions"]:
+                  add_para(doc, "本周暂无建议。", size=10.5, color=INK2, after=6)
+              for i, act in enumerate(data["actions"], 1):
+                  p = doc.add_paragraph()
+                  p.paragraph_format.space_after = Pt(6)
+                  p.paragraph_format.line_spacing = 1.5
+                  set_bottom_border(p)
+                  style_run(p.add_run(f"{i:02d}  "), size=9, bold=True, color=ACCENT)
+                  style_run(p.add_run(act), size=10.5, color=INK)
+
+
+          def init_document():
+              """Create a Document with page setup, base font and a footer page number."""
               doc = Document()
               sec = doc.sections[0]
               sec.top_margin = Cm(2.4)
@@ -600,7 +765,6 @@ jobs:
               normal.font.size = Pt(10.5)
               normal._element.rPr.rFonts.set(qn("w:eastAsia"), FONT)
 
-              # footer page number
               footer = sec.footer
               fp = footer.paragraphs[0]
               fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -609,6 +773,14 @@ jobs:
               fld = OxmlElement("w:fldSimple")
               fld.set(qn("w:instr"), "PAGE")
               run._element.addnext(fld)
+              return doc
+
+
+          def build_docx(report, out_path):
+              data = parse_report(report)
+              date = data["date"]
+
+              doc = init_document()
 
               # ---- cover (minimal) ----
               add_para(doc, "", after=90)
@@ -622,99 +794,7 @@ jobs:
                   add_para(doc, t, size=10.5, color=INK, after=6)
               doc.add_page_break()
 
-              # ---- section 1: keypoints ----
-              h = add_para(doc, "一、本周要点摘要", size=15, bold=True, color=ACCENT,
-                           before=6, after=12, keep=True)
-              set_bottom_border(h, color="1B3A5C", size="12")
-              for i, kp in enumerate(data["keypoints"], 1):
-                  p = doc.add_paragraph()
-                  p.paragraph_format.space_after = Pt(6)
-                  p.paragraph_format.line_spacing = 1.5
-                  style_run(p.add_run(f"{i:02d}  "), size=9, bold=True, color=ACCENT)
-                  style_run(p.add_run(kp), size=10.5, color=INK)
-
-              # ---- section 2: topics ----
-              h = add_para(doc, "二、按主题分类的研究条目", size=15, bold=True, color=ACCENT,
-                           before=14, after=8, keep=True)
-              set_bottom_border(h, color="1B3A5C", size="12")
-              add_para(doc, "本期按检测工艺相关性归入以下主题；每条给出核心结论与可落地建议。",
-                       size=10.5, color=INK2, after=10)
-
-              # overview table
-              rows = [t for t in data["topics"] if t["papers"]]
-              if rows:
-                  table = doc.add_table(rows=1, cols=3)
-                  table.style = "Table Grid"
-                  table.alignment = WD_TABLE_ALIGNMENT.CENTER
-                  hdr = table.rows[0].cells
-                  for c, txt in zip(hdr, ("主题", "篇数", "关注要点")):
-                      c.text = ""
-                      pp = c.paragraphs[0]
-                      style_run(pp.add_run(txt), size=9, bold=True, color=ACCENT)
-                  for t in rows:
-                      cells = table.add_row().cells
-                      focus = "、".join(split_title(p["title"])[0] for p in t["papers"])
-                      if len(focus) > 46:
-                          focus = focus[:46] + "…"
-                      for c, txt in zip(cells, (t["name"], str(len(t["papers"])), focus)):
-                          c.text = ""
-                          pp = c.paragraphs[0]
-                          pp.paragraph_format.line_spacing = 1.3
-                          style_run(pp.add_run(txt), size=9, color=INK2)
-                  add_para(doc, "", after=8)
-
-              paper_no = 0
-              for t in data["topics"]:
-                  add_para(doc, t["name"], size=12.5, bold=True, color=INK,
-                           before=12, after=6, keep=True)
-                  if t["none"] and not t["papers"]:
-                      add_para(doc, "本周无重要更新。", size=10.5, color=INK2, after=6)
-                      continue
-                  for paper in t["papers"]:
-                      paper_no += 1
-                      zh, en = split_title(paper["title"])
-                      p = doc.add_paragraph()
-                      p.paragraph_format.space_before = Pt(8)
-                      p.paragraph_format.space_after = Pt(3)
-                      p.paragraph_format.line_spacing = 1.5
-                      p.paragraph_format.keep_with_next = True
-                      style_run(p.add_run(f"{paper_no:02d}  "), size=10.5, bold=True, color=ACCENT)
-                      style_run(p.add_run(zh), size=10.5, bold=True, color=INK)
-                      if en:
-                          style_run(p.add_run(f"  ({en})"), size=9, color=INK3)
-                      meta = "　｜　".join(x for x in (f"来源 {paper['source']}" if paper["source"] else "",
-                                                      f"日期 {paper['date']}" if paper["date"] else "") if x)
-                      if meta:
-                          add_para(doc, meta, size=9, color=INK3, after=5)
-                      if paper["finding"]:
-                          p = doc.add_paragraph()
-                          p.paragraph_format.space_after = Pt(5)
-                          p.paragraph_format.line_spacing = 1.5
-                          style_run(p.add_run("核心结论　"), size=10.5, bold=True, color=ACCENT)
-                          style_run(p.add_run(paper["finding"]), size=10.5, color=INK)
-                      if paper["advice"]:
-                          p = doc.add_paragraph()
-                          p.paragraph_format.space_before = Pt(2)
-                          p.paragraph_format.space_after = Pt(5)
-                          p.paragraph_format.line_spacing = 1.5
-                          style_run(p.add_run("可落地建议　"), size=10.5, bold=True, color=ACCENT)
-                          style_run(p.add_run(paper["advice"]), size=10.5, color=INK)
-                          set_left_border(p)
-                          set_cell_bg_on_paragraph(p, ACCENT_BG)
-                      if paper["url"]:
-                          add_para(doc, f"原文：{paper['url']}", size=8.5, color=INK3, after=6)
-
-              # ---- section 3: actions ----
-              h = add_para(doc, "三、本周可尝试的工作应用清单", size=15, bold=True, color=ACCENT,
-                           before=14, after=12, keep=True)
-              set_bottom_border(h, color="1B3A5C", size="12")
-              for i, act in enumerate(data["actions"], 1):
-                  p = doc.add_paragraph()
-                  p.paragraph_format.space_after = Pt(6)
-                  p.paragraph_format.line_spacing = 1.5
-                  set_bottom_border(p)
-                  style_run(p.add_run(f"{i:02d}  "), size=9, bold=True, color=ACCENT)
-                  style_run(p.add_run(act), size=10.5, color=INK)
+              render_weekly_body(doc, data)
 
               add_para(doc, "本期周报由自动化流程检索近 7 天公开研究成果生成，建议结合产线实际条件评估后落地。",
                        size=8.5, color=INK3, before=16)
@@ -724,23 +804,454 @@ jobs:
               return out_path
 
 
-          def set_cell_bg_on_paragraph(paragraph, hex_color):
-              """Add paragraph-level shading via w:shd on pPr."""
-              pPr = paragraph._p.get_or_add_pPr()
-              shd = OxmlElement("w:shd")
-              shd.set(qn("w:val"), "clear")
-              shd.set(qn("w:fill"), hex_color)
-              pPr.append(shd)
-
-
           if __name__ == "__main__":
               report_path, out_path = sys.argv[1], sys.argv[2]
               report = pathlib.Path(report_path).read_text(encoding="utf-8")
               saved = build_docx(report, out_path)
               print(f"[info] docx saved to {saved}")
           PY
+          cat > scripts/monthly_report.py <<'PY'
+          #!/usr/bin/env python3
+          """Generate a monthly LFP digest on the first Monday of each month.
 
-      - name: Generate report and push to WeChat
+          Aggregates every weekly report from the previous month (full text, no trimming),
+          adds an AI-written monthly overview, then pushes to QQ mailbox (SMTP) and WeChat
+          (ServerChan). Also saves a Markdown and a Word copy into research-monthly/.
+
+          Designed to be called standalone from GitHub Actions. If today is not the first
+          Monday of the month, it exits immediately without doing anything.
+          """
+
+          import datetime as dt
+          import pathlib
+          import re
+          import smtplib
+          from email.message import EmailMessage
+
+          import generate_weekly as gw
+
+          ROOT = pathlib.Path(__file__).resolve().parent.parent
+          WEEKLY_DIR = ROOT / "research-weekly"
+          MONTHLY_DIR = ROOT / "research-monthly"
+          FILE_RE = re.compile(r"LFP检测工艺研究周报_(\d{4}-\d{2}-\d{2})\.md$")
+
+
+          def is_first_monday(d):
+              """True when d is a Monday and falls in day 1..7 of its month."""
+              return d.weekday() == 0 and d.day <= 7
+
+
+          def previous_month_ym(d):
+              first = d.replace(day=1)
+              last = first - dt.timedelta(days=1)
+              return last.strftime("%Y-%m"), last.year, last.month
+
+
+          def collect_reports(ym):
+              """Return [(date_str, markdown), ...] for all weekly reports in month ym."""
+              found = []
+              if not WEEKLY_DIR.exists():
+                  return found
+              for path in sorted(WEEKLY_DIR.glob("LFP检测工艺研究周报_*.md")):
+                  m = FILE_RE.search(path.name)
+                  if not m:
+                      continue
+                  date_str = m.group(1)
+                  if date_str.startswith(ym):
+                      try:
+                          found.append((date_str, path.read_text(encoding="utf-8")))
+                      except Exception as exc:
+                          print(f"[warn] cannot read {path.name}: {exc}")
+              return found
+
+
+          def demote_headings(md):
+              """Shift markdown heading levels down by 3 so each weekly report nests
+              cleanly under its '### 第N期' slot in the monthly document. No text removed."""
+              out = []
+              for line in md.splitlines():
+                  m = re.match(r"^(#{1,4})\s+(.*)$", line)
+                  if m:
+                      level = min(len(m.group(1)) + 3, 6)
+                      out.append("#" * level + " " + m.group(2))
+                  else:
+                      out.append(line)
+              return "\n".join(out)
+
+
+          def overview_context(reports):
+              """Compact material for the LLM: per-week keypoints, topics and actions."""
+              chunks = []
+              for date_str, md in reports:
+                  try:
+                      data = __import__("build_docx").parse_report(md)
+                  except Exception:
+                      data = {"keypoints": [], "topics": [], "actions": []}
+                  lines = [f"【{date_str} 周报】"]
+                  if data.get("keypoints"):
+                      lines.append("要点：" + "；".join(data["keypoints"][:6]))
+                  topic_titles = []
+                  for t in data.get("topics", []):
+                      if t.get("papers"):
+                          topic_titles.append(t["name"] + "（" + str(len(t["papers"])) + "篇）")
+                  if topic_titles:
+                      lines.append("主题分布：" + "、".join(topic_titles))
+                  if data.get("actions"):
+                      lines.append("落地建议：" + "；".join(data["actions"][:6]))
+                  chunks.append("\n".join(lines))
+              return "\n\n".join(chunks)
+
+
+          def generate_overview(reports, year, month):
+              key = __import__("os").getenv("LLM_API_KEY", "").strip()
+              if not key:
+                  print("[info] LLM_API_KEY not set; overview will use a plain summary.")
+                  return ""
+              system = (
+                  "你是一名磷酸铁锂(LFP)电池检测工艺工程师的研究助理。"
+                  "只使用用户提供的内容，不编造结论。输出简体中文 Markdown。"
+              )
+              user = f"""以下是 {year} 年 {month} 月各期周报的要点汇总。请写一份“本月综述”，包含四部分，用二级标题分隔：
+          ## 本月研究主线
+          （2-3 句话概括本月最值得关注的方向）
+          ## 主题分布概览
+          （哪些检测/工艺方向活跃，用简短列表）
+          ## 跨周趋势
+          （对比本月各周，指出值得关注的延续或变化）
+          ## 对检测工艺的月度行动建议
+          （3-5 条具体、可在实验室或产线验证的动作）
+
+          材料如下：
+          {overview_context(reports)}
+          """
+              result = gw.llm_completion(system, user)
+              if not result:
+                  print("[warn] overview LLM call failed; leaving overview empty.")
+              return result or ""
+
+
+          def assemble_monthly(overview, reports, year, month):
+              parts = [
+                  f"# 磷酸铁锂检测工艺研究月报（{year} 年 {month} 月）",
+                  "",
+                  f"> 本期汇总 {year} 年 {month} 月共 {len(reports)} 期周报，按日期倒序排列，保留每期完整内容。",
+                  "",
+                  "## 一、本月综述",
+                  "",
+              ]
+              parts.append(overview.strip() if overview.strip() else "本月综述暂不可用（大模型调用失败），以下为各期周报完整原文。")
+              parts.extend(["", "## 二、本月周报完整原文", ""])
+              for idx, (date_str, md) in enumerate(reversed(reports), 1):
+                  parts.extend([f"### 第 {idx} 期　{date_str}", "", demote_headings(md), "", "---", ""])
+              return "\n".join(parts)
+
+
+          def md_to_html(md):
+              """Markdown -> HTML for the email body, with inline heading/paragraph styles
+              so the hierarchy (monthly section > issue > weekly section > topic) is
+              visible in the mailbox too. No external dependency."""
+              import html as html_mod
+
+              def inline(s):
+                  s = html_mod.escape(s)
+                  s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
+                  s = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<em>\1</em>", s)
+                  s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r'<a href="\2">\1</a>', s)
+                  return s
+
+              h_style = {
+                  2: "font-size:19px;color:#1B3A5C;border-bottom:2px solid #1B3A5C;"
+                     "padding-bottom:6px;margin:30px 0 12px;",
+                  3: "font-size:16px;color:#1F2933;border-bottom:1px solid #DDE3EA;"
+                     "padding-bottom:4px;margin:26px 0 10px;",
+                  4: "font-size:14px;color:#1B3A5C;margin:22px 0 8px;",
+                  5: "font-size:13px;color:#1F2933;margin:18px 0 6px;",
+                  6: "font-size:12.5px;color:#52606D;margin:16px 0 6px;",
+              }
+
+              out = []
+              in_ul = False
+              for raw in md.splitlines():
+                  line = raw.rstrip()
+                  m = re.match(r"^(#{1,6})\s+(.*)$", line)
+                  if m:
+                      if in_ul:
+                          out.append("</ul>")
+                          in_ul = False
+                      lvl = len(m.group(1))
+                      if lvl == 1:
+                          continue  # document title already in the subject line
+                      out.append(f'<h{lvl} style="{h_style[lvl]}">{inline(m.group(2))}</h{lvl}>')
+                      continue
+                  if line.strip() == "---":
+                      if in_ul:
+                          out.append("</ul>")
+                          in_ul = False
+                      out.append('<hr style="border:none;border-top:1px solid #DDE3EA;margin:24px 0;"/>')
+                      continue
+                  if re.match(r"^\s*[-*]\s+", line):
+                      if not in_ul:
+                          out.append("<ul>")
+                          in_ul = True
+                      out.append('<li style="margin:0 0 6px;line-height:1.7;">'
+                                 + inline(re.sub(r"^\s*[-*]\s+", "", line)) + "</li>")
+                      continue
+                  if in_ul:
+                      out.append("</ul>")
+                      in_ul = False
+                  if line.startswith(">"):
+                      out.append(
+                          '<blockquote style="margin:0 0 12px;padding:6px 12px;border-left:3px solid #1B3A5C;'
+                          'background:#F3F6F9;color:#52606D;">' + inline(line.lstrip("> ")) + "</blockquote>")
+                      continue
+                  if not line.strip():
+                      continue
+                  out.append('<p style="margin:0 0 10px;line-height:1.7;">' + inline(line) + "</p>")
+              if in_ul:
+                  out.append("</ul>")
+              return "\n".join(out)
+
+
+          def send_email(subject, md_body, docx_path=""):
+              user = __import__("os").getenv("MAIL_USER", "").strip()
+              code = __import__("os").getenv("MAIL_AUTH_CODE", "").strip()
+              to = __import__("os").getenv("MAIL_TO", "").strip() or user
+              if not user or not code:
+                  print("[info] MAIL_USER / MAIL_AUTH_CODE not set; skipped email.")
+                  return
+              msg = EmailMessage()
+              msg["Subject"] = subject
+              msg["From"] = user
+              msg["To"] = to
+              msg.set_content(md_body)
+              msg.add_alternative(
+                  "<html><body style='font-family:Microsoft YaHei,Arial;padding:16px;color:#1F2933;'>"
+                  + md_to_html(md_body)
+                  + "</body></html>",
+                  subtype="html",
+              )
+              if docx_path and pathlib.Path(docx_path).exists():
+                  try:
+                      with open(docx_path, "rb") as fh:
+                          msg.add_attachment(
+                              fh.read(),
+                              maintype="application",
+                              subtype="vnd.openxmlformats-officedocument.wordprocessingml.document",
+                              filename=pathlib.Path(docx_path).name,
+                          )
+                  except Exception as exc:
+                      print(f"[warn] attach docx failed: {exc}")
+              try:
+                  with smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=30) as smtp:
+                      smtp.login(user, code)
+                      smtp.send_message(msg)
+                  print(f"[info] email sent to {to}")
+              except Exception as exc:
+                  print(f"[warn] email send failed: {type(exc).__name__}: {exc}")
+
+
+          def _render_overview_body(doc, bd, overview_md):
+              """Render the AI overview: '## ' sub-headings as 12.5pt bold, list items
+              and paragraphs as body text with clear numbering."""
+              from docx.shared import Pt
+              if not overview_md.strip():
+                  bd.add_para(doc, "本月综述暂不可用（大模型调用失败），以下为各期周报完整原文。",
+                              size=10.5, color=bd.INK2, after=6)
+                  return
+              for raw in overview_md.splitlines():
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  if line.startswith("## ") and not line.startswith("### "):
+                      bd.add_para(doc, line[3:].strip(), size=12.5, bold=True, color=bd.INK,
+                                  before=10, after=6, keep=True)
+                      continue
+                  if line.startswith("# "):
+                      continue
+                  body = re.sub(r"^[-*]\s*", "", line)
+                  body = body.replace("**", "")
+                  m = re.match(r"^(\d+)[\.、]\s*(.*)$", body)
+                  if m:
+                      p = doc.add_paragraph()
+                      p.paragraph_format.space_after = Pt(6)
+                      p.paragraph_format.line_spacing = 1.5
+                      bd.style_run(p.add_run(f"{int(m.group(1)):02d}  "), size=9, bold=True, color=bd.ACCENT)
+                      bd.style_run(p.add_run(m.group(2)), size=10.5, color=bd.INK)
+                  elif body.startswith("•") or line.startswith("- ") or line.startswith("* "):
+                      bd.add_para(doc, "• " + body.lstrip("• "), size=10.5, color=bd.INK, after=4)
+                  else:
+                      bd.add_para(doc, body, size=10.5, color=bd.INK, after=6)
+
+
+          def build_monthly_docx(overview, reports, year, month, out_path):
+              """Structured monthly Word document.
+
+              Visual hierarchy (restrained, consistent with the approved weekly style):
+                - monthly sections (综述 / 周报完整原文): 16pt navy bold + thick bottom rule
+                - issue headers (第 N 期):               14pt bold, starts on a fresh page
+                - weekly sections inside each issue:    12.5pt navy bold + rule
+                - topics inside each issue:              11.5pt bold
+                - papers: numbered bold titles with clear spacing between articles
+              """
+              try:
+                  import build_docx as bd
+              except Exception as exc:
+                  print(f"[warn] build_docx unavailable: {exc}")
+                  return ""
+              from docx.shared import Pt
+
+              doc = bd.init_document()
+
+              # ---- cover (minimal, same spirit as the weekly) ----
+              bd.add_para(doc, "", after=80)
+              bd.add_para(doc, "磷酸铁锂检测工艺研究月报", size=24, bold=True, color=bd.INK, after=10)
+              bd.add_para(doc, f"{year} 年 {month} 月", size=10.5, color=bd.INK3)
+              bd.add_para(doc, f"汇总 {len(reports)} 期周报完整内容", size=10.5, color=bd.INK3)
+              doc.add_page_break()
+
+              # ---- section 1: monthly overview ----
+              h = bd.add_para(doc, "一、本月综述", size=16, bold=True, color=bd.ACCENT,
+                              before=6, after=12, keep=True)
+              bd.set_bottom_border(h, color="1B3A5C", size="14")
+              _render_overview_body(doc, bd, overview)
+              doc.add_page_break()
+
+              # ---- section 2: full weekly reports ----
+              h = bd.add_para(doc, "二、本月周报完整原文", size=16, bold=True, color=bd.ACCENT,
+                              before=6, after=8, keep=True)
+              bd.set_bottom_border(h, color="1B3A5C", size="14")
+              bd.add_para(doc, "按日期倒序排列，保留每期完整内容；每期条目独立编号。",
+                          size=10.5, color=bd.INK2, after=12)
+
+              ordered = list(reversed(reports))  # newest first
+              for idx, (date_str, md) in enumerate(ordered, 1):
+                  # issue header: distinct block, own page, navy bold + thin rule
+                  p = bd.add_para(doc, f"第 {idx} 期　{date_str}", size=14, bold=True, color=bd.INK,
+                                  before=0, after=8, keep=True)
+                  bd.set_bottom_border(p, color=bd.LINE, size="8")
+                  data = bd.parse_report(md)
+                  bd.render_weekly_body(doc, data, with_table=False,
+                                        heading_size=12.5, topic_size=11.5)
+                  if idx < len(ordered):
+                      doc.add_page_break()
+
+              bd.add_para(doc, "本期月报由自动化流程汇总当月各期周报生成，建议结合产线实际条件评估后落地。",
+                          size=8.5, color=bd.INK3, before=16)
+
+              pathlib.Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+              doc.save(out_path)
+              return out_path
+
+
+          def format_monthly_for_wechat(overview, reports, docx_link="", md_link=""):
+              """WeChat body for the monthly digest.
+
+              Reuses the weekly WeChat formatter on each ORIGINAL weekly markdown (not the
+              demoted monthly one), so headings/topics/papers keep the approved layout.
+              Issue headers become bold blocks with a rule, guaranteeing separation."""
+              blocks = ["**一、本月综述**", "---"]
+              if overview.strip():
+                  blocks.append(gw.format_for_wechat(overview))
+              else:
+                  blocks.append("本月综述暂不可用（大模型调用失败）。")
+              blocks.append("**二、本月周报完整原文（按日期倒序）**")
+              blocks.append("---")
+              for idx, (date_str, md) in enumerate(reversed(reports), 1):
+                  blocks.append(f"**第 {idx} 期　{date_str}**")
+                  blocks.append("---")
+                  blocks.append(gw.format_for_wechat(md))
+              if docx_link:
+                  blocks.append(f"📄 下载 Word 版：{docx_link}")
+              if md_link:
+                  blocks.append(f"🔗 完整月报（Markdown）：{md_link}")
+              return "\n\n".join(blocks)
+
+
+          def format_monthly_digest_for_wechat(overview, reports, links=None):
+              """Fallback WeChat body when the full monthly text exceeds the size limit.
+
+              Same logical-block rule as format_monthly_for_wechat: every semantic unit is
+              an independent block joined by a blank line, so ServerChan never merges
+              adjacent lines into one paragraph. The raw overview must go through
+              format_for_wechat instead of being pasted verbatim.
+              """
+              blocks = ["**一、本月综述**", "---"]
+              if overview.strip():
+                  blocks.append(gw.format_for_wechat(overview))
+              else:
+                  blocks.append("本月综述暂不可用（大模型调用失败）。")
+              blocks.append("**二、本月各期周报**")
+              blocks.append("---")
+              for date_str, _ in reports:
+                  blocks.append(f"• {date_str}")
+              for link in (links or []):
+                  blocks.append(link)
+              return "\n\n".join(blocks)
+
+
+          def main():
+              today = dt.datetime.now(dt.timezone.utc).date()
+              if not is_first_monday(today):
+                  print(f"[info] {today} is not the first Monday; skipping monthly report.")
+                  return
+
+              ym, year, month = previous_month_ym(today)
+              reports = collect_reports(ym)
+              if not reports:
+                  print(f"[info] no weekly reports found for {ym}; skipping monthly report.")
+                  return
+              print(f"[info] monthly report for {ym}: {len(reports)} weekly issues collected.")
+
+              overview = generate_overview(reports, year, month)
+              monthly_md = assemble_monthly(overview, reports, year, month)
+
+              MONTHLY_DIR.mkdir(parents=True, exist_ok=True)
+              md_name = f"LFP检测工艺研究月报_{ym}.md"
+              md_path = MONTHLY_DIR / md_name
+              md_path.write_text(monthly_md, encoding="utf-8")
+              print(f"[info] monthly markdown saved to {md_path} ({len(monthly_md.encode('utf-8'))} bytes)")
+
+              docx_name = f"LFP检测工艺研究月报_{ym}.docx"
+              docx_path = MONTHLY_DIR / docx_name
+              try:
+                  build_monthly_docx(overview, reports, year, month, str(docx_path))
+                  print(f"[info] monthly docx saved to {docx_path}")
+              except Exception as exc:
+                  print(f"[warn] monthly docx failed: {type(exc).__name__}: {exc}")
+                  docx_path = ""
+
+              repo_url = __import__("os").getenv("REPO_URL", "").rstrip("/")
+              links = []
+              md_link = ""
+              docx_link = ""
+              if repo_url:
+                  q = __import__("urllib.parse", fromlist=["quote"]).quote(f"research-monthly/{md_name}")
+                  md_link = f"{repo_url}/blob/main/{q}"
+                  links.append(f"完整月报（Markdown）：{md_link}")
+                  if docx_path:
+                      qd = __import__("urllib.parse", fromlist=["quote"]).quote(f"research-monthly/{docx_name}")
+                      docx_link = f"{repo_url}/raw/main/{qd}"
+                      links.append(f"下载月报 Word 版：{docx_link}")
+
+              # --- email: full monthly content, no trimming ---
+              email_body = monthly_md + "\n\n" + "\n\n".join(links)
+              send_email(f"LFP检测工艺研究月报（{year} 年 {month} 月）", email_body, str(docx_path) if docx_path else "")
+
+              # --- WeChat: try full text, fall back to overview + links if too long ---
+              wechat_full = format_monthly_for_wechat(overview, reports, docx_link=docx_link, md_link=md_link)
+              if len(wechat_full) <= 26000:
+                  desp = wechat_full
+              else:
+                  desp = format_monthly_digest_for_wechat(overview, reports, links)
+                  print(f"[info] monthly wechat body too long ({len(wechat_full)}); used overview digest.")
+              if __import__("os").getenv("SENDKEY", "").strip():
+                  gw.send_to_wechat(f"LFP检测工艺研究月报（{year}年{month}月）", desp)
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+      - name: Generate weekly report and push to WeChat
         env:
           SENDKEY: ${{ secrets.SENDKEY }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
@@ -749,14 +1260,26 @@ jobs:
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: python scripts/generate_weekly.py
 
-      - name: Commit report
+      - name: Generate monthly report on first Monday (email + WeChat)
+        env:
+          SENDKEY: ${{ secrets.SENDKEY }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_AUTH_CODE: ${{ secrets.MAIL_AUTH_CODE }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: python scripts/monthly_report.py
+
+      - name: Commit reports
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add research-weekly/
+          git add research-weekly/ research-monthly/
           if git diff --cached --quiet; then
-            echo "No new report to commit."
+            echo "No new reports to commit."
           else
-            git commit -m "chore: weekly LFP report $(date +%F)"
+            git commit -m "chore: LFP reports $(date +%F)"
             git push
           fi
