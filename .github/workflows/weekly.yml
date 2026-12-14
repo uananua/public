@@ -296,11 +296,13 @@ jobs:
           def format_for_wechat(report, docx_link="", md_link=""):
               """把 Markdown 周报转成克制、有层次的微信排版（Markdown，无 emoji 涂鸦）。
 
-              视觉规则与 Word 定版一致：章节用标题层级、建议用引用块、链接单独成行。
+              Server酱 / 微信 Markdown 渲染：单个换行会被合并成软换行（挤在同一段），
+              只有空行（\\n\\n）才会真正另起一段。
+              因此这里以“逻辑块”为单位收集内容，块与块之间统一用空行连接，
+              保证标题、来源、日期、核心结论、建议、链接、每个要点都各自独立成段。
               """
-              out = []
+              blocks = []
               lines = report.splitlines()
-              in_items = False
               in_numbered = False
               num = 0
               for raw in lines:
@@ -310,20 +312,20 @@ jobs:
                   # 一级标题：微信 title 字段已显示，跳过
                   if line.startswith("# ") and not line.startswith("## "):
                       continue
-                  # 二级章节标题 -> 加粗 + 分隔线
+                  # 二级章节标题 -> 加粗块 + 独立分隔线块
                   if line.startswith("## "):
                       name = line[3:].strip()
-                      in_items = "按主题分类" in name or "研究条目" in name
                       in_numbered = ("要点摘要" in name) or ("应用清单" in name)
                       num = 0
-                      out.extend(["", f"**{name}**", "---", ""])
+                      blocks.append(f"**{name}**")
+                      blocks.append("---")
                       continue
-                  # 三级主题 -> 二级标题
+                  # 三级主题 -> 加粗标题块
                   if line.startswith("### "):
                       in_numbered = False
-                      out.extend(["", f"**{line[4:].strip()}**", ""])
+                      blocks.append(f"**{line[4:].strip()}**")
                       continue
-                  # 列表项
+                  # 列表项 / 编号项
                   if line.startswith("* ") or line.startswith("- "):
                       body = line[2:].strip()
                   elif re.match(r"^\d+[\.、]\s*", line):
@@ -331,42 +333,39 @@ jobs:
                       body = mnum.group(2)
                       if in_numbered:
                           num += 1
-                          # 微信把单换行渲染为软换行（合并成一段），必须用空行强制每条独立成段
-                          out.extend([f"{num:02d}  {body}", ""])
-                          continue
+                          blocks.append(f"{num:02d}  {body}")
                       else:
-                          out.append(body)
-                          continue
+                          blocks.append(body)
+                      continue
                   else:
                       body = line
-                  # 形如 "标签: 内容"
-                  m = re.match(r"^(来源|来源/机构|发布日期|日期|核心结论|可落地到检测工艺的建议|可落地建议|原文链接|链接)\s*[:：]\s*(.*)$", body)
+                  # 形如 "标签: 内容" —— 兼容 LLM 把标签包进粗体的写法 "**标签：** 内容"
+                  # 每个标签作为独立块，强制另起一段
+                  m = re.match(r"^\*{0,2}(来源|来源/机构|发布日期|日期|核心结论|可落地到检测工艺的建议|可落地建议|原文链接|链接|标题)\*{0,2}\s*[:：]\s*(.*)$", body)
                   if m:
                       label, value = m.group(1), m.group(2).strip()
                       value = value.replace("**", "")
                       if label in ("原文链接", "链接"):
-                          out.append(f"原文：{value}")
+                          blocks.append(f"原文：{value}")
                       elif label in ("可落地到检测工艺的建议", "可落地建议"):
-                          out.extend(["", f"> **可落地建议**：{value}", ""])
+                          blocks.append(f"> **可落地建议**：{value}")
                       elif label in ("来源", "来源/机构", "发布日期", "日期"):
-                          out.append(f"*{label}：{value}*")
+                          blocks.append(f"*{label}：{value}*")
                       else:
-                          out.append(f"**{label}**：{value}")
+                          blocks.append(f"**{label}**：{value}")
                       continue
                   # 条目主标题（**标题**）
                   if body.startswith("**") and body.endswith("**"):
-                      out.extend(["", body, ""])
+                      blocks.append(body)
                       continue
-                  out.append(body)
-              # 末尾附下载链接
-              out.extend(["", "---", ""])
+                  # 其余正文：每行也作为独立块，避免与相邻内容被合并
+                  blocks.append(body)
+              # 末尾下载链接：每个链接独立成段
               if docx_link:
-                  out.append(f"📄 下载 Word 版：{docx_link}")
+                  blocks.append(f"📄 下载 Word 版：{docx_link}")
               if md_link:
-                  out.append(f"🔗 完整周报（Markdown）：{md_link}")
-              text = "\n".join(out)
-              text = re.sub(r"\n{3,}", "\n\n", text)
-              return text.strip()
+                  blocks.append(f"🔗 完整周报（Markdown）：{md_link}")
+              return "\n\n".join(blocks)
 
 
           def send_to_wechat(title, desp):
